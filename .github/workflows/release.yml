@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: linux/${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build static Linux artifact
+        run: |
+          set -eux
+          docker run --rm -v "$PWD:/src" -w /src golang:1.24-alpine sh -c '
+            apk add --no-cache build-base autoconf automake libtool git curl go oniguruma-dev oniguruma-static
+            git clone --depth 1 --branch jq-1.8.1 https://github.com/jqlang/jq /tmp/jq
+            cd /tmp/jq
+            autoreconf -fi
+            ./configure --disable-maintainer-mode --with-oniguruma=/usr --disable-shared --enable-static
+            make -j"$(nproc)"
+            make install
+            cd /src
+            go mod download
+            CGO_ENABLED=1 GOOS=linux GOARCH=${{ matrix.arch }} \
+              CGO_LDFLAGS="-static" \
+              go build -trimpath -ldflags="-s -w -linkmode external -extldflags -static -X main.version=${GITHUB_REF_NAME}" \
+              -o dist/jnav ./cmd/jnav
+            ldd dist/jnav 2>&1 | grep -q "not a dynamic executable"
+          '
+          mkdir -p "dist/pkg/jnav_${GITHUB_REF_NAME}_linux_${{ matrix.arch }}/man/man1"
+          cp dist/jnav LICENSE README.md THIRD_PARTY_NOTICES.md "dist/pkg/jnav_${GITHUB_REF_NAME}_linux_${{ matrix.arch }}/"
+          cp man/jnav.1 "dist/pkg/jnav_${GITHUB_REF_NAME}_linux_${{ matrix.arch }}/man/man1/"
+          tar -C dist/pkg -czf "jnav_${GITHUB_REF_NAME}_linux_${{ matrix.arch }}.tar.gz" "jnav_${GITHUB_REF_NAME}_linux_${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jnav-linux-${{ matrix.arch }}
+          path: jnav_${{ github.ref_name }}_linux_${{ matrix.arch }}.tar.gz
+
+  build-darwin:
+    name: darwin/${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install dependencies
+        run: brew install autoconf automake libtool oniguruma
+      - name: Build jq
+        run: |
+          set -eux
+          git clone --depth 1 --branch jq-1.8.1 https://github.com/jqlang/jq /tmp/jq
+          cd /tmp/jq
+          autoreconf -fi
+          ./configure --disable-maintainer-mode --with-oniguruma="$(brew --prefix oniguruma)" --disable-shared --enable-static --prefix="$PWD/build"
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p dist
+          CGO_ENABLED=1 GOOS=darwin GOARCH=${{ matrix.arch }} \
+            CGO_CFLAGS="-I/tmp/jq/build/include" \
+            CGO_LDFLAGS="-L/tmp/jq/build/lib -ljq -lm" \
+            go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o dist/jnav ./cmd/jnav
+          ! otool -L dist/jnav | grep -E "libjq|libonig"
+          mkdir -p "dist/pkg/jnav_${GITHUB_REF_NAME}_darwin_${{ matrix.arch }}/man/man1"
+          cp dist/jnav LICENSE README.md THIRD_PARTY_NOTICES.md "dist/pkg/jnav_${GITHUB_REF_NAME}_darwin_${{ matrix.arch }}/"
+          cp man/jnav.1 "dist/pkg/jnav_${GITHUB_REF_NAME}_darwin_${{ matrix.arch }}/man/man1/"
+          tar -C dist/pkg -czf "jnav_${GITHUB_REF_NAME}_darwin_${{ matrix.arch }}.tar.gz" "jnav_${GITHUB_REF_NAME}_darwin_${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jnav-darwin-${{ matrix.arch }}
+          path: jnav_${{ github.ref_name }}_darwin_${{ matrix.arch }}.tar.gz
+
+  publish:
+    runs-on: ubuntu-24.04
+    needs:
+      - build-linux
+      - build-darwin
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum *.tar.gz > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/SHA256SUMS

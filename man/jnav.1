@@ -1,0 +1,72 @@
+.Dd May 15, 2026
+.Dt JNAV 1
+.Os
+.Sh NAME
+.Nm jnav
+.Nd navigate JSON and JSONL files with jq filters
+.Sh SYNOPSIS
+.Nm
+.Ar file
+.Nm
+.Fl h
+.Nm
+.Fl -version
+.Sh DESCRIPTION
+.Nm
+opens one JSON, JSONL, or NDJSON file in a terminal user interface.
+The view is a compact tree that keeps the complete shape visible by folding
+large or nested values with
+.Sq ...
+ellipses.
+.Pp
+JSON files are loaded as their root value.
+JSONL and NDJSON files are loaded as a synthetic root array, where each
+non-blank line is one element.
+.Pp
+jq filters entered inside
+.Nm
+run against the current scoped value.
+If a jq expression returns multiple outputs,
+.Nm
+wraps them in an array for navigation.
+.Sh KEY BINDINGS
+.Bl -tag -width Backspace
+.It Cm j , Down
+Move down.
+.It Cm k , Up
+Move up.
+.It Cm Enter , l , Right
+Scope into the selected object or array.
+.It Cm h , Left , Backspace , u
+Move back up one scope.
+.It Cm z
+Fold or unfold the selected object or array.
+.It Cm /
+Open jq filter input.
+.It Cm Esc
+Clear the active jq filter.
+.It Cm q
+Quit.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Bd -literal -offset indent
+jnav data.json
+jnav events.jsonl
+.Ed
+.Pp
+Useful jq filters include:
+.Bd -literal -offset indent
+\&.documents
+\&.documents[] | select(.status == "open")
+map(.amount) | add
+reduce .[] as $x (0; . + $x.amount)
+.Ed
+.Sh LIMITATIONS
+.Nm
+loads the input file into memory.
+Version 1 does not support editing files, stdin, multiple input files,
+Windows releases, jq modules, or streaming navigation.
+.Sh AUTHORS
+.An cli-tools contributors
